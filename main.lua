@@ -1,21 +1,22 @@
 --[[--
-Bidirectional clipboard sync between KOReader and your phone/computer
-using ntfy.sh (or a self-hosted ntfy instance).
+通过 ntfy.sh(或自建 ntfy 服务)在 KOReader 和手机/电脑之间
+双向同步剪贴板内容。
 
-No companion app or server required — both devices act as HTTP clients
-to the ntfy relay service. Works over any network (not just LAN).
+无需伴侣应用或后台服务——两台设备都只作为 HTTP 客户端
+连接 ntfy 中继服务。可在任何网络下使用(不限于局域网)。
 
-Setup:
-  1. Pick a hard-to-guess topic name (e.g. "my-clip-a7x9k2")
-  2. On your phone: install the ntfy app, subscribe to <topic>-k2p
-     to receive text from KOReader. Create a shortcut that POSTs
-     clipboard text to https://ntfy.sh/<topic>-p2k to send to KOReader.
-  3. In KOReader: set the same topic name in Settings.
+设置步骤:
+  1. 取一个不易猜到的主题名(例如 "my-clip-a7x9k2")
+  2. 手机上:安装 ntfy App,订阅 <topic>-k2p 频道接收来自
+     KOReader 的文本;创建一个快捷方式将剪贴板 POST 到
+     https://ntfy.sh/<topic>-p2k 发送给 KOReader。
+  3. KOReader 中:在设置里填入同一个主题名。
 
 @module koplugin.ClipboardSync
 --]]--
 local DataStorage = require("datastorage")
 local Device = require("device")
+local Dispatcher = require("dispatcher")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local LuaSettings = require("luasettings")
@@ -29,7 +30,7 @@ local util = require("util")
 local _ = require("gettext")
 local T = require("ffi/util").template
 
--- JSON decoder (try rapidjson first, then json)
+-- JSON 解析器(优先使用 rapidjson,其次是 json)
 local json_decoder
 local ok, mod = pcall(require, "rapidjson")
 if ok then
@@ -46,23 +47,39 @@ local ClipboardSync = WidgetContainer:extend{
     is_doc_only = false,
 }
 
--- Settings file path
+-- 设置文件路径
 local settings_file = DataStorage:getSettingsDir() .. "/clipboardsync.lua"
 
--- Default configuration
+-- 默认配置
 local DEFAULT_SERVER = "https://ntfy.sh"
 local DEFAULT_TOPIC  = ""
 
 ------------------------------------------------------------------------
--- Lifecycle
+-- 生命周期
 ------------------------------------------------------------------------
 
 function ClipboardSync:init()
     self:loadSettings()
+    self:onDispatcherRegisterActions()
     if self.document then
         self:addToHighlightDialog()
     end
     self.ui.menu:registerToMainMenu(self)
+end
+
+function ClipboardSync:onDispatcherRegisterActions()
+    Dispatcher:registerAction("clipboardsync_pull", {
+        category = "none",
+        event = "ClipboardSyncPull",
+        title = _("从设备拉取剪贴板"),
+        general = true,
+    })
+    Dispatcher:registerAction("clipboardsync_push", {
+        category = "none",
+        event = "ClipboardSyncPush",
+        title = _("推送剪贴板到设备"),
+        general = true,
+    })
 end
 
 function ClipboardSync:loadSettings()
@@ -89,26 +106,26 @@ function ClipboardSync:onFlushSettings()
 end
 
 ------------------------------------------------------------------------
--- Topic helpers
+-- 主题相关辅助函数
 ------------------------------------------------------------------------
 
---- Kindle → Phone topic
+--- Kindle → 手机 频道
 function ClipboardSync:getPushTopic()
     return self.topic .. "-k2p"
 end
 
---- Phone → Kindle topic
+--- 手机 → Kindle 频道
 function ClipboardSync:getPullTopic()
     return self.topic .. "-p2k"
 end
 
---- Strip trailing slashes from server URL
+--- 去掉服务器 URL 末尾的斜杠
 function ClipboardSync:getServerBase()
     return (self.ntfy_server or ""):gsub("/+$", "")
 end
 
 ------------------------------------------------------------------------
--- Network helpers
+-- 网络辅助函数
 ------------------------------------------------------------------------
 
 function ClipboardSync:doWhenConnected(callback)
@@ -120,13 +137,13 @@ function ClipboardSync:doWhenConnected(callback)
         NetworkMgr:runWhenConnected(callback)
     else
         UIManager:show(InfoMessage:new{
-            text = _("Please connect to WiFi first."),
+            text = _("请先连接 WiFi。"),
             timeout = 3,
         })
     end
 end
 
---- Pick the right HTTP module based on URL scheme.
+--- 根据 URL 协议选择对应的 HTTP 模块。
 function ClipboardSync:getHttpModule(url)
     if url:match("^https://") then
         return require("ssl.https")
@@ -134,12 +151,12 @@ function ClipboardSync:getHttpModule(url)
     return require("socket.http")
 end
 
---- Perform an HTTP request.
--- @string url     Full URL
--- @string method  "GET" or "POST"
--- @string body    Request body (POST only)
--- @treturn number HTTP status code, or nil on failure
--- @treturn string Response body, or error message
+--- 执行 HTTP 请求。
+-- @string url     完整 URL
+-- @string method  "GET" 或 "POST"
+-- @string body    请求体(仅 POST)
+-- @treturn number HTTP 状态码,失败时为 nil
+-- @treturn string 响应体或错误信息
 function ClipboardSync:httpRequest(url, method, body)
     logger.dbg("ClipboardSync:", method, url)
 
@@ -164,22 +181,22 @@ function ClipboardSync:httpRequest(url, method, body)
     socketutil:reset_timeout()
 
     if not ok then
-        logger.warn("ClipboardSync: request failed:", code_or_err)
-        return nil, code_or_err or "unknown error"
+        logger.warn("ClipboardSync: 请求失败:", code_or_err)
+        return nil, code_or_err or "未知错误"
     end
 
     return code_or_err, table.concat(response_chunks)
 end
 
 ------------------------------------------------------------------------
--- Core actions
+-- 核心动作
 ------------------------------------------------------------------------
 
---- Push text to the phone via ntfy (Kindle → Phone).
+--- 通过 ntfy 将文本推送到手机(Kindle → 手机)。
 function ClipboardSync:pushToPhone(text)
     if not text or text == "" then
         UIManager:show(InfoMessage:new{
-            text = _("No text to send."),
+            text = _("没有可发送的文本。"),
             timeout = 3,
         })
         return
@@ -195,7 +212,7 @@ function ClipboardSync:pushToPhone(text)
 
     if code == 200 then
         UIManager:show(InfoMessage:new{
-            text = _("Sent to device."),
+            text = _("已发送到设备。"),
             timeout = 3,
         })
     else
@@ -203,15 +220,15 @@ function ClipboardSync:pushToPhone(text)
     end
 end
 
---- Pull the latest clipboard from the phone via ntfy (Phone → Kindle).
+--- 通过 ntfy 从手机拉取最新剪贴板(手机 → Kindle)。
 function ClipboardSync:pullFromPhone()
     if not self.topic or self.topic == "" then
         self:showNoTopicError()
         return
     end
 
-    -- poll=1 returns immediately after cached messages
-    -- since=latest returns only the most recent message
+    -- poll=1 拉取缓存消息后立即返回
+    -- since=latest 只返回最新一条消息
     local url  = self:getServerBase() .. "/" .. self:getPullTopic()
                 .. "/json?poll=1&since=latest"
     local code, body = self:httpRequest(url, "GET")
@@ -221,7 +238,7 @@ function ClipboardSync:pullFromPhone()
         return
     end
 
-    -- Parse NDJSON response: find the last line with event="message"
+    -- 解析 NDJSON 响应:找到最后一条 event="message" 的行
     local last_message = nil
     if json_decoder then
         for line in body:gmatch("[^\r\n]+") do
@@ -231,12 +248,12 @@ function ClipboardSync:pullFromPhone()
             end
         end
     else
-        -- Fallback: simple string extraction if no JSON library
+        -- 兜底:如果没有 JSON 库,用简单字符串提取
         for line in body:gmatch("[^\r\n]+") do
             if line:match('"event"%s*:%s*"message"') then
                 local msg = line:match('"message"%s*:%s*"(.*)"')
                 if msg then
-                    -- Unescape basic JSON string escapes
+                    -- 还原基本的 JSON 字符串转义
                     last_message = msg:gsub('\\n', '\n')
                                        :gsub('\\t', '\t')
                                        :gsub('\\"', '"')
@@ -248,7 +265,7 @@ function ClipboardSync:pullFromPhone()
 
     if not last_message or last_message == "" then
         UIManager:show(InfoMessage:new{
-            text = _("No clipboard found.\nMake sure the phone has sent something."),
+            text = _("未找到剪贴板内容。\n请确认手机端已发送。"),
             timeout = 5,
         })
         return
@@ -260,13 +277,44 @@ function ClipboardSync:pullFromPhone()
     self.last_pulled = last_message
 
     UIManager:show(InfoMessage:new{
-        text = T(_("Clipboard received:\n%1"), self:shorten(last_message, 120)),
+        text = T(_("已收到剪贴板内容:\n%1"), self:shorten(last_message, 120)),
         timeout = 5,
     })
 end
 
 ------------------------------------------------------------------------
--- UI helpers
+-- 手势 / Dispatcher 事件处理
+------------------------------------------------------------------------
+
+--- "从设备拉取剪贴板" 手势动作的事件处理。
+function ClipboardSync:onClipboardSyncPull()
+    self:doWhenConnected(function()
+        self:pullFromPhone()
+    end)
+end
+
+--- "推送剪贴板到设备" 手势动作的事件处理。
+function ClipboardSync:onClipboardSyncPush()
+    local text
+    if Device:hasClipboard() then
+        text = Device.input.getClipboardText()
+    elseif self.last_pulled then
+        text = self.last_pulled
+    end
+    if not text or text == "" then
+        UIManager:show(InfoMessage:new{
+            text = _("剪贴板为空。"),
+            timeout = 3,
+        })
+        return
+    end
+    self:doWhenConnected(function()
+        self:pushToPhone(text)
+    end)
+end
+
+------------------------------------------------------------------------
+-- UI 辅助函数
 ------------------------------------------------------------------------
 
 function ClipboardSync:shorten(text, max_len)
@@ -277,9 +325,9 @@ end
 function ClipboardSync:showError(code, err)
     local msg
     if code then
-        msg = T(_("HTTP error: %1"), tostring(code))
+        msg = T(_("HTTP 错误: %1"), tostring(code))
     else
-        msg = T(_("Network error: %1"), tostring(err))
+        msg = T(_("网络错误: %1"), tostring(err))
     end
     UIManager:show(InfoMessage:new{
         text = msg,
@@ -289,19 +337,20 @@ end
 
 function ClipboardSync:showNoTopicError()
     UIManager:show(InfoMessage:new{
-        text = _("Please set a topic name in Settings first."),
+        text = _("请先在设置中填写主题名称。"),
         timeout = 5,
     })
 end
 
 ------------------------------------------------------------------------
--- Highlight-dialog integration
+-- 高亮弹窗集成
 ------------------------------------------------------------------------
 
 function ClipboardSync:addToHighlightDialog()
+    -- 将选中文本推送到手机
     self.ui.highlight:addToHighlightDialog("13_clipboardsync_push", function(this)
         return {
-            text = _("Push to device"),
+            text = _("推送到设备"),
             callback = function()
                 this:highlightFromHoldPos()
                 if not (this.selected_text
@@ -330,32 +379,97 @@ function ClipboardSync:addToHighlightDialog()
             end,
         }
     end)
+
+    -- 从手机拉取剪贴板
+    self.ui.highlight:addToHighlightDialog("14_clipboardsync_pull", function(this)
+        return {
+            text = _("从设备拉取"),
+            callback = function()
+                -- 先关闭高亮弹窗,让结果可见
+                this:onClose(true)
+
+                self:doWhenConnected(function()
+                    -- 从 ntfy 拉取
+                    local url  = self:getServerBase() .. "/" .. self:getPullTopic()
+                                .. "/json?poll=1&since=latest"
+                    local code, body = self:httpRequest(url, "GET")
+
+                    if code ~= 200 or not body then
+                        self:showError(code, body)
+                        return
+                    end
+
+                    local last_message = nil
+                    if json_decoder then
+                        for line in body:gmatch("[^\r\n]+") do
+                            local ok, decoded = pcall(json_decoder.decode, line)
+                            if ok and decoded and decoded.event == "message" then
+                                last_message = decoded.message
+                            end
+                        end
+                    else
+                        for line in body:gmatch("[^\r\n]+") do
+                            if line:match('"event"%s*:%s*"message"') then
+                                local msg = line:match('"message"%s*:%s*"(.*)"')
+                                if msg then
+                                    last_message = msg:gsub('\\n', '\n')
+                                                       :gsub('\\t', '\t')
+                                                       :gsub('\\"', '"')
+                                                       :gsub('\\\\', '\\')
+                                end
+                            end
+                        end
+                    end
+
+                    if not last_message or last_message == "" then
+                        UIManager:show(InfoMessage:new{
+                            text = _("未找到剪贴板内容。\n请确认手机端已发送。"),
+                            timeout = 5,
+                        })
+                        return
+                    end
+
+                    -- 保存到剪贴板
+                    if Device:hasClipboard() then
+                        Device.input.setClipboardText(last_message)
+                    end
+                    self.last_pulled = last_message
+
+                    UIManager:show(InfoMessage:new{
+                        text = T(_("已收到剪贴板内容:\n%1"),
+                                 self:shorten(last_message, 120)),
+                        timeout = 5,
+                    })
+                end)
+            end,
+        }
+    end)
 end
 
 ------------------------------------------------------------------------
--- Settings dialogs
+-- 设置对话框
 ------------------------------------------------------------------------
 
 function ClipboardSync:editTopic(touchmenu_instance)
     local dialog
     dialog = InputDialog:new{
-        title = _("Topic name"),
+        title = _("主题名称"),
         input = self.topic,
-        input_hint = _("e.g.  my-clip-a7x9k2"),
-        description = _([[Pick a hard-to-guess name.
-Two channels are created automatically:
-  <topic>-k2p  (Kindle → phone)
-  <topic>-p2k  (phone → Kindle)]]),
+        input_hint = _("例如:my-clip-a7x9k2"),
+        description = _([[取一个不易猜到的名称。
+会自动创建两个频道:
+  <topic>-k2p  (Kindle → 手机)
+  <topic>-p2k  (手机 → Kindle)]]),
         buttons = {{
             {
-                text = _("Cancel"),
+                text = _("取消"),
                 id = "close",
                 callback = function()
                     UIManager:close(dialog)
                 end,
             },
             {
-                text = _("Save"),
+                text = _("保存"),
                 is_enter_default = true,
                 callback = function()
                     self.topic = dialog:getInputText()
@@ -376,19 +490,19 @@ end
 function ClipboardSync:editServer(touchmenu_instance)
     local dialog
     dialog = InputDialog:new{
-        title = _("ntfy server"),
+        title = _("ntfy 服务器"),
         input = self.ntfy_server,
         input_hint = "https://ntfy.sh",
         buttons = {{
             {
-                text = _("Cancel"),
+                text = _("取消"),
                 id = "close",
                 callback = function()
                     UIManager:close(dialog)
                 end,
             },
             {
-                text = _("Save"),
+                text = _("保存"),
                 is_enter_default = true,
                 callback = function()
                     self.ntfy_server = dialog:getInputText()
@@ -407,16 +521,16 @@ function ClipboardSync:editServer(touchmenu_instance)
 end
 
 ------------------------------------------------------------------------
--- Main menu
+-- 主菜单
 ------------------------------------------------------------------------
 
 function ClipboardSync:addToMainMenu(menu_items)
     menu_items.clipboardsync = {
-        text = _("Clipboard sync"),
+        text = _("剪贴板同步"),
         sorting_hint = "more_tools",
         sub_item_table = {
             {
-                text = _("Pull from device"),
+                text = _("从设备拉取"),
                 callback = function()
                     self:doWhenConnected(function()
                         self:pullFromPhone()
@@ -424,7 +538,7 @@ function ClipboardSync:addToMainMenu(menu_items)
                 end,
             },
             {
-                text = _("Push clipboard to device"),
+                text = _("推送剪贴板到设备"),
                 enabled_func = function()
                     return Device:hasClipboard()
                 end,
@@ -437,7 +551,7 @@ function ClipboardSync:addToMainMenu(menu_items)
                     end
                     if not text or text == "" then
                         UIManager:show(InfoMessage:new{
-                            text = _("Clipboard is empty."),
+                            text = _("剪贴板为空。"),
                             timeout = 3,
                         })
                         return
@@ -448,15 +562,15 @@ function ClipboardSync:addToMainMenu(menu_items)
                 end,
             },
             {
-                text = _("Settings"),
+                text = _("设置"),
                 separator = true,
                 sub_item_table = {
                     {
                         text_func = function()
                             if self.topic == "" then
-                                return _("Topic: (not set)")
+                                return _("主题:未设置")
                             end
-                            return T(_("Topic: %1"), self.topic)
+                            return T(_("主题:%1"), self.topic)
                         end,
                         keep_menu_open = true,
                         callback = function(touchmenu_instance)
@@ -465,7 +579,7 @@ function ClipboardSync:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            return T(_("Server: %1"), self.ntfy_server)
+                            return T(_("服务器:%1"), self.ntfy_server)
                         end,
                         keep_menu_open = true,
                         callback = function(touchmenu_instance)
@@ -473,18 +587,36 @@ function ClipboardSync:addToMainMenu(menu_items)
                         end,
                     },
                     {
-                        text = _("Help"),
+                        text = _("手势设置"),
                         keep_menu_open = true,
                         callback = function()
                             UIManager:show(InfoMessage:new{
-                                text = _([[Clipboard sync via ntfy
+                                text = _([[为剪贴板同步绑定手势:
 
-1. Install the ntfy app on your phone
-2. Subscribe to topic:  <topic>-k2p
-3. Create a phone shortcut that POSTs clipboard to:
+1. 进入 设置 → 手势
+2. 选择一个手势(如 双指上滑)
+3. 选择"从设备拉取剪贴板"
+   或"推送剪贴板到设备"
+
+可用的两个动作:
+- 从设备拉取剪贴板
+- 推送剪贴板到设备]]),
+                            })
+                        end,
+                    },
+                    {
+                        text = _("帮助"),
+                        keep_menu_open = true,
+                        callback = function()
+                            UIManager:show(InfoMessage:new{
+                                text = _([[通过 ntfy 实现剪贴板同步
+
+1. 手机上安装 ntfy App
+2. 订阅频道: <topic>-k2p
+3. 创建手机快捷方式,将剪贴板 POST 到:
    https://ntfy.sh/<topic>-p2k
 
-See README for detailed setup.]]),
+详见 README.md]]),
                             })
                         end,
                     },
