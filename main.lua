@@ -1,16 +1,16 @@
 --[[--
-通过 ntfy.sh(或自建 ntfy 服务)在 KOReader 和手机/电脑之间
-双向同步剪贴板内容。
+Bidirectional clipboard sync between KOReader and your phone/computer
+using ntfy.sh (or a self-hosted ntfy instance).
 
-无需伴侣应用或后台服务——两台设备都只作为 HTTP 客户端
-连接 ntfy 中继服务。可在任何网络下使用(不限于局域网)。
+No companion app or server required — both devices act as HTTP clients
+to the ntfy relay service. Works over any network (not just LAN).
 
-设置步骤:
-  1. 取一个不易猜到的主题名(例如 "my-clip-a7x9k2")
-  2. 手机上:安装 ntfy App,订阅 <topic>-k2p 频道接收来自
-     KOReader 的文本;创建一个快捷方式将剪贴板 POST 到
-     https://ntfy.sh/<topic>-p2k 发送给 KOReader。
-  3. KOReader 中:在设置里填入同一个主题名。
+Setup:
+  1. Pick a hard-to-guess topic name (e.g. "my-clip-a7x9k2")
+  2. On your phone: install the ntfy app, subscribe to <topic>-k2p
+     to receive text from KOReader. Create a shortcut that POSTs
+     clipboard text to https://ntfy.sh/<topic>-p2k to send to KOReader.
+  3. In KOReader: set the same topic name in Settings.
 
 @module koplugin.ClipboardSync
 --]]--
