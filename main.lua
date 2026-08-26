@@ -749,7 +749,7 @@ end
 function ClipboardSync:addToMainMenu(menu_items)
     menu_items.clipboardsync = {
         text = _("剪贴板同步"),
-        sorting_hint = "more_tools",
+        sorting_hint = "tools",
         sub_item_table = {
             {
                 text = _("从设备拉取"),
